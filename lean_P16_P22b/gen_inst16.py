@@ -1,0 +1,239 @@
+#!/usr/bin/env python3
+"""Generate the quartic Lean instance P16 (n = 8) under lean/P18/P18/P16/.
+
+alpha = 2cos(pi/8) has degree 4, but it is not a proper cofactor of C_{n/2}:
+C_4(alpha) = alpha^4 - 4 alpha^2 + 2 is already the relation used by A4.
+The source graph is p16/certify/min_points.txt. Its points p = S/2 are unit for the
+similar copy conv{2α ζ^k}. Dividing by 2α places them on the unit sphere of
+conv{ζ^k}, the polygon in the paper. Since 1/(4α) = (4α - α³)/8 and
+4α - α³ = ζ - ζ³ + ζ⁵ - ζ⁷, the stored Lean vector is S times that element
+and the scale is 8.
+Edges are sorted exactly as p16/certify/shrink.py writes the triangle CNF.
+"""
+import hashlib
+import math
+import os
+import re
+import sys
+
+sys.dont_write_bytecode = True
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import gen_inst as G  # noqa: E402
+
+ROOT = G.ROOT
+PREC = G.PREC
+CH = G.CH
+POINTS = f"{ROOT}/p16/certify/min_points.txt"
+CNF = f"{ROOT}/p16/certify/min_tri.cnf"
+POINTS_SHA = "97ae6cf2a4b8cd5039f78f1a664d6fbe79369f8f63dcf2624a7dabdb6e4616f8"
+CNF_SHA = "602871519fe0dce62d71ba44dcd9c3d889740226a99e1f932072a56bf7752d24"
+TRI = [606, 634, 871]
+
+
+def cnf_text(nv, edges, tri):
+    def var(i, c):
+        return 4 * i + c + 1
+
+    lines = []
+    for i in range(nv):
+        lines.append(" ".join(str(var(i, c)) for c in range(4)) + " 0\n")
+        for a in range(4):
+            for b in range(a + 1, 4):
+                lines.append(f"{-var(i, a)} {-var(i, b)} 0\n")
+    for c, v in enumerate(tri):
+        lines.append(f"{var(v, c)} 0\n")
+    for a, b in edges:
+        for c in range(4):
+            lines.append(f"{-var(a, c)} {-var(b, c)} 0\n")
+    return f"p cnf {4 * nv} {len(lines)}\n" + "".join(lines)
+
+
+def read_points(blob):
+    V, E = {}, []
+    mode = "v"
+    for line in blob.decode().splitlines():
+        if line.startswith("#"):
+            if line.startswith("# edges"):
+                mode = "e"
+            continue
+        if not line.strip():
+            continue
+        if mode == "v":
+            left = line.split(";")[0].split()
+            idx = int(left[0])
+            coords = [int(x) for x in left[1:]]
+            assert len(coords) == 8, (idx, len(coords))
+            V[idx] = coords
+        else:
+            a, b = map(int, line.split())
+            E.append((a, b) if a < b else (b, a))
+    assert sorted(V) == list(range(len(V)))
+    E = sorted(set(E))
+    # S*(4α - α³)/8 = (S/2)/(2α).  4α - α³ = ζ - ζ³ + ζ⁵ - ζ⁷.
+    mult = (0, 1, 0, -1, 0, 1, 0, -1)
+
+    def zmul(a, b):
+        r = [0] * 8
+        for i, x in enumerate(a):
+            for j, y in enumerate(b):
+                k, sign = i + j, 1
+                if k >= 8:
+                    k -= 8
+                    sign = -1
+                r[k] += sign * x * y
+        return r
+
+    V = {i: zmul(coords, mult) for i, coords in V.items()}
+    return V, E
+
+
+def main():
+    n, sc, M = 8, 8, "P16"
+    blob = G.read_twice(POINTS)
+    assert hashlib.sha256(blob).hexdigest() == POINTS_SHA
+    V, E = read_points(blob)
+    assert len(V) == 960 and len(E) == 5248
+    off = max(abs(x) for v in V.values() for x in v)
+
+    C = [[2], [0, 1]]
+    for m in range(2, 2 * n + 1):
+        C.append(G.padd(G.pmulx(C[m - 1]), G.pneg(C[m - 2])))
+    half = n // 2
+    f = C[half]
+    assert f == [2, 0, -4, 0, 1], f
+    c2, c0 = f[2], f[0]
+    assert c2 > -6
+    alpha = 2 * math.cos(math.pi / n)
+    assert abs(G.peval(f, alpha)) < 1e-9
+    Dtab = [(G.pdivmod(C[m], f)[1] + [0] * 4)[:4] for m in range(2 * n)]
+    for m in range(2 * n):
+        assert abs(G.peval(Dtab[m], alpha) - 2 * math.cos(m * math.pi / n)) < 1e-8
+
+    P = 2 ** PREC
+    g = lambda X: X ** 4 + c2 * X ** 2 * P ** 2 + c0 * P ** 4
+    lo, hi = int(math.isqrt(3 * P * P)) + 1, 2 * P
+    assert lo * lo >= 3 * P * P and g(lo) < 0 < g(hi)
+    while hi - lo > 1:
+        mid = (lo + hi) // 2
+        if g(mid) < 0:
+            lo = mid
+        else:
+            hi = mid
+    assert lo * lo >= 3 * P * P and g(lo) < 0 < g(hi)
+
+    z = [complex(math.cos(k * math.pi / n), math.sin(k * math.pi / n)) for k in range(2 * n)]
+
+    def nrm(w):
+        h = 1 + math.cos(math.pi / n)
+        return max((w * (z[k].conjugate() + z[(k + 1) % (2 * n)].conjugate())).real
+                   for k in range(2 * n)) / h
+
+    emb = lambda S: sum(c * z[i] for i, c in enumerate(S)) / sc
+    assert all(abs(nrm(emb(V[q]) - emb(V[p])) - 1) < 1e-8 for p, q in E)
+
+    Es = set(E)
+    tri_pairs = []
+    for u, v in ((TRI[0], TRI[1]), (TRI[0], TRI[2]), (TRI[1], TRI[2])):
+        tri_pairs.append((u, v) if (u, v) in Es else (v, u))
+        assert tri_pairs[-1] in Es
+    text = cnf_text(len(V), E, TRI)
+    assert hashlib.sha256(text.encode()).hexdigest() == CNF_SHA
+    got = hashlib.sha256(G.read_twice(CNF)).hexdigest()
+    assert got == CNF_SHA
+
+    d = f"{ROOT}/lean/P18/P18/{M}"
+    os.makedirs(d, exist_ok=True)
+    hdr = f"-- Generated by lean/gen_inst16.py from p16/certify/min_points.txt (sha256 {POINTS_SHA})\n"
+    out = [hdr, f"namespace {M}.Data", "",
+           f"def prec : Nat := {PREC}", f"def pw : Nat := {P}",
+           f"def alphaLo : Nat := {lo}", f"def alphaHi : Nat := {hi}", ""]
+    pn = []
+    for s in range(0, len(V), CH):
+        pn.append(f"pts{s // CH}")
+        out.append(f"def {pn[-1]} : List (List Nat) := [")
+        out.append(",\n".join("  [" + ", ".join(str(x + off) for x in V[i]) + "]"
+                              for i in range(s, min(s + CH, len(V)))))
+        out += ["]", ""]
+    out += [f"def off : Int := {off}", "", "def ptsN : List (List Nat) := " + " ++ ".join(pn), "",
+            "def pts : List (List Int) := ptsN.map (fun S => S.map (fun (x : Nat) => (x : Int) - off))",
+            ""]
+    en = []
+    for s in range(0, len(E), CH):
+        en.append(f"edges{s // CH}")
+        part = E[s:s + CH]
+        out.append(f"def {en[-1]} : List (Nat × Nat) := [")
+        out.append(",\n".join("  " + ", ".join(f"({p}, {q})" for p, q in part[i:i + 10])
+                              for i in range(0, len(part), 10)))
+        out += ["]", ""]
+    out += ["def edges : List (Nat × Nat) := " + " ++ ".join(en), "", f"end {M}.Data"]
+    files = {"Data.lean": "\n".join(out) + "\n"}
+
+    def sub(t):
+        return (t.replace("@M@", M).replace("@n@", str(n)).replace("@2n@", str(2 * n))
+                .replace("@2nm2@", str(2 * n - 2)).replace("@c2@", str(c2))
+                .replace("@c0@", str(c0)).replace("@sc@", str(sc))
+                .replace("@nv@", str(len(V))).replace("@h@", str(half))
+                .replace("@t0@", str(TRI[0])).replace("@t1@", str(TRI[1]))
+                .replace("@t2@", str(TRI[2])))
+
+    dt = ", ".join("⟨" + ", ".join(str(c) for c in row) + "⟩" for row in Dtab)
+    mk = "(A4.smul (coord S 0) (Ek k 0))"
+    for i in range(1, 8):
+        mk = f"({mk}.add (A4.smul (coord S {i}) (Ek k {i})))"
+    files["Core.lean"] = hdr + sub(G.read_twice(f"{ROOT}/lean/inst_template/Core.lean").decode()) \
+        .replace("@DTAB@", dt).replace("@MK@", mk)
+
+    chunks = "\n".join(
+        f"theorem chunk_{i} : Data.edges{i}.all (edgeOK Data.pts) = true := by decide +kernel\n"
+        for i in range(len(en)))
+    cn = ", ".join(f"chunk_{i}" for i in range(len(en)))
+    tp = " ∧ ".join(f"({u}, {v}) ∈ Data.edges" for u, v in tri_pairs)
+    files["Check.lean"] = hdr + sub(G.read_twice(f"{ROOT}/lean/inst_template/Check.lean").decode()) \
+        .replace("@CHUNKS@", chunks).replace("@CHUNKNAMES@", cn).replace("@TRIPAIRS@", tp)
+
+    cheb = [f"theorem cheb0 : 2 * Real.cos (0 * θ) = {G.lean_poly([2])} := by simp",
+            f"theorem cheb1 : 2 * Real.cos (1 * θ) = {G.lean_poly([0, 1])} := by simp [α]"]
+    for m in range(2, half + 1):
+        cheb.append(
+            f"theorem cheb{m} : 2 * Real.cos ({m} * θ) = {G.lean_poly(C[m])} := by\n"
+            f"  have h := cos_rec_real {m - 2}\n"
+            f"  rw [show ((({m - 2} : ℝ)) + 2) = {m} by norm_num,"
+            f" show ((({m - 2} : ℝ)) + 1) = {m - 1} by norm_num, cheb{m - 1}, cheb{m - 2}] at h\n"
+            f"  rw [h]; ring")
+    geom = G.read_twice(f"{ROOT}/lean/inst_template/Geometry.lean").decode()
+    start = geom.find("/-- `α⁴")
+    end = geom.find("theorem alpha_sq_ge")
+    assert start > 0 and end > start
+    geom = geom[:start] + (
+        "/-- `α⁴ + (@c2@) α² + (@c0@) = 0`, because `2cos(@h@ θ)` equals this polynomial and equals `0`. -/\n"
+        "theorem alpha_min : α ^ 4 + (@c2@ : ℝ) * α ^ 2 + (@c0@ : ℝ) = 0 := by\n"
+        "  have hz : 2 * Real.cos (@h@ * θ) = 0 := by\n"
+        "    rw [show (@h@ : ℝ) * θ = Real.pi / 2 by rw [θ_eq]; ring, Real.cos_pi_div_two, mul_zero]\n"
+        "  rw [cheb@h@] at hz\n"
+        "  linear_combination hz\n\n"
+    ) + geom[end:]
+    files["Geometry.lean"] = hdr + "instance : Fact (2 ≤ 8) := ⟨by norm_num⟩\n\n" + sub(geom).replace(
+        "@CHEB@", "\n\n".join(cheb))
+    main_t = G.read_twice(f"{ROOT}/lean/inst_template/Main.lean").decode()
+    files["Main.lean"] = hdr + sub(main_t).replace(
+        "printed by `lake exe emit_cnf_multi`, compared byte-for-byte with\n"
+        "`multi/n8/certify/G_tri.cnf`, and certified UNSAT by `cake_lpr`).",
+        "printed by `lake exe emit_cnf_p16`, compared byte-for-byte with\n"
+        "`p16/certify/min_tri.cnf`, and accepted by `lrat-check`). There is no `cake_lpr` check.") \
+        .replace("@TRIP0@", f"({tri_pairs[0][0]}, {tri_pairs[0][1]})") \
+        .replace("@TRIP1@", f"({tri_pairs[1][0]}, {tri_pairs[1][1]})") \
+        .replace("@TRIP2@", f"({tri_pairs[2][0]}, {tri_pairs[2][1]})")
+    for name, text_out in files.items():
+        bad = re.findall(r"@[A-Za-z0-9]+@", text_out)
+        if bad:
+            raise SystemExit(f"{name} unsubstituted {bad}")
+        with open(f"{d}/{name}", "w") as fh:
+            fh.write(text_out)
+        with open(f"{d}/{name}") as fh:
+            assert fh.read() == text_out
+    print({"M": M, "V": len(V), "E": len(E), "chunks": len(en), "sc": sc, "off": off,
+           "minpoly": f, "lo": lo, "hi": hi, "tri": TRI, "cnf": "match"})
+
+
+if __name__ == "__main__":
+    main()

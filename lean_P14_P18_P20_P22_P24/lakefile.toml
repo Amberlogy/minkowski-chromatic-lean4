@@ -1,0 +1,34 @@
+name = "P18"
+version = "0.1.0"
+keywords = ["math"]
+defaultTargets = ["P18"]
+
+[leanOptions]
+pp.unicode.fun = true # pretty-prints `fun a ↦ b`
+relaxedAutoImplicit = false
+weak.linter.mathlibStandardSet = true
+maxSynthPendingDepth = 3
+
+[[require]]
+name = "mathlib"
+scope = "leanprover-community"
+rev = "v4.35.0"
+
+[[lean_lib]]
+name = "P18"
+
+[[lean_exe]]
+name = "emit_cnf"
+root = "EmitCnf"
+
+[[lean_exe]]
+name = "emit_cnf_multi"
+root = "EmitCnfMulti"
+
+[[lean_exe]]
+name = "emit_cnf_p22"
+root = "EmitCnfP22"
+
+[[lean_exe]]
+name = "emit_cnf_p14"
+root = "EmitCnfP14"
